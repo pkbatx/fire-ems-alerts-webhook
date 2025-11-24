@@ -1,24 +1,20 @@
-# Use an official Python runtime as a parent image
-FROM python:3.9-slim
+# syntax=docker/dockerfile:1
 
-# Set environment variables to prevent Python from writing pyc files and buffering stdout and stderr
-ENV PYTHONUNBUFFERED=1
-ENV PYTHONDONTWRITEBYTECODE=1
-
-# Set the working directory in the container
+FROM golang:1.22 AS builder
 WORKDIR /app
 
-# Copy the requirements file into the container
-COPY requirements.txt .
+COPY go.mod go.sum ./
+RUN go mod download
 
-# Install any needed packages specified in requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Copy the rest of the application code
 COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -o fire-ems-alerts-webhook ./...
 
-# Expose the port Gunicorn will run on
-EXPOSE 5000
+FROM gcr.io/distroless/static:nonroot
+WORKDIR /app
+COPY --from=builder /app/fire-ems-alerts-webhook /app/fire-ems-alerts-webhook
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
-# Run the application using Gunicorn
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "app:app"]
+EXPOSE 8000
+USER nonroot:nonroot
+
+ENTRYPOINT ["/app/fire-ems-alerts-webhook"]
