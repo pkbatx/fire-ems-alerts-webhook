@@ -1,107 +1,126 @@
-# Fire/EMS Alerts → GroupMe Webhook (Docker Setup)
+# Fire/EMS Alerts → GroupMe Webhook (Go)
 
-## 1. Repo Layout
+Production-ready webhook service written in Go. It receives CAD-style alert payloads, validates them against approved sources or agency names, and forwards formatted messages (plus optional map images) to a configured GroupMe bot.
 
-Expected files in the project directory:
+## 1. Environment Variables
+Create a `.env` file or otherwise export the following:
 
-    app.py           # Flask app / webhook logic
-    requirements.txt # Python dependencies
-    Dockerfile       # Container build definition
-    .dockerignore
-    .env             # Local environment variables (NOT committed)
+- `GROUPME_BOT_ID` (required): GroupMe bot ID used to post messages.
+- `GROUPME_ACCESS_TOKEN` (required for image uploads, optional for text-only): API token used to upload map images and as an access token on message posts.
+- `MAPBOX_ACCESS_TOKEN` (optional): Enables static map generation when latitude/longitude are present.
+- `VALID_SOURCES_CSV` (optional): Absolute or relative path to a CSV file defining allowed sources and agency names. When unset, the built-in validation lists are used.
+- `PORT` (optional): HTTP port to bind. Defaults to `8000`.
 
-## 2. Environment Variables
+## 2. CSV Validation Schema
+If you want to manage valid sources via configuration, provide a CSV file with headers:
 
-Create a `.env` file in the repo root with:
+```
+source_code,agency_name
+```
 
-    MAPBOX_ACCESS_TOKEN=pk.xxxxxxx
-    GROUPME_ACCESS_TOKEN=xxxxxxxxxxxxxxxxxxxx
-    GROUPME_BOT_ID=xxxxxxxxxxxxxxxxxxxx
+- `source_code` (required): Source identifier that should be treated as valid.
+- `agency_name` (optional): Agency name that should also be accepted as valid. Leave blank if unused.
 
-Notes:
-- MAPBOX_ACCESS_TOKEN: required for static map images. If missing, only text is sent.
-- GROUPME_ACCESS_TOKEN: required for image uploads to image.groupme.com. If missing, image upload fails but bot text post can still work.
-- GROUPME_BOT_ID: required; without it, the app cannot send messages to GroupMe.
+Set `VALID_SOURCES_CSV` to point at the CSV file. When a CSV path is provided, only entries from that file are used for validation (built-in defaults are skipped). A sample file is included at `valid_sources.csv`:
 
-## 3. Build Docker Image
+```
+source_code,agency_name
+SXFD,Sparta Twp FD
+SXFO,
+NFD - Netcong,NFD - Netcong
+2101,
+ABFD,Any Borough FD
+```
 
-From the repo root:
+## 3. Build and Run Locally
 
-    docker build -t fire-ems-alerts-webhook .
+```bash
+go build -o fire-ems-alerts-webhook ./...
+./fire-ems-alerts-webhook
+```
 
-This uses your Dockerfile, installing requirements and exposing the app (typically via gunicorn using `app:app`).
+Or run without building:
 
-## 4. Run Docker Container
+```bash
+go run ./...
+```
 
-Run the container and load env vars from `.env`:
+The service starts on `http://localhost:8000/` unless a different `PORT` is provided.
 
-    docker run --rm \
-      --env-file .env \
-      -p 8000:8000 \
-      fire-ems-alerts-webhook
+## 4. Docker
 
-The service will now listen on:
+Build and run the production image:
 
-    http://localhost:8000/
+```bash
+docker build -t fire-ems-alerts-webhook .
 
-Adjust the mapped port if needed.
+docker run --rm \
+  --env-file .env \
+  -p 8000:8000 \
+  fire-ems-alerts-webhook
+```
 
 ## 5. Webhook Endpoint
 
-- Method: POST
-- Path: /
-- Content-Type: application/json
+- Method: `POST`
+- Path: `/`
+- Content-Type: `application/json`
 
-The app expects a CAD-style alert payload. Simplified example:
+Expected payload (fields are tolerated when missing):
 
-    {
-      "alert": {
-        "normalized_message": {
-          "received": "1732228960",
-          "address": "123 Main St",
-          "city": "Sparta",
-          "state": "NJ",
-          "cross_street": "Maple Ave",
-          "lat": "41.0123",
-          "lon": "-74.1234",
-          "details": "TEST ALERT",
-          "source": "SXFD"
-        }
-      },
-      "agency": {
-        "name": "Sparta Twp FD"
-      }
+```json
+{
+  "alert": {
+    "normalized_message": {
+      "received": "1732228960",
+      "address": "123 Main St",
+      "city": "Sparta",
+      "state": "NJ",
+      "cross_street": "Maple Ave",
+      "lat": "41.0123",
+      "lon": "-74.1234",
+      "details": "TEST ALERT",
+      "source": "SXFD"
     }
+  },
+  "agency": {
+    "name": "Sparta Twp FD"
+  }
+}
+```
 
-The script:
-- Validates source/agency against VALID_SOURCES and VALID_AGENCY_NAMES.
-- Converts the received timestamp from UTC to US/Eastern (or uses current time).
-- Optionally generates a Mapbox static map and uploads it to GroupMe.
-- Posts a formatted message (and optional image) to the GroupMe bot.
+Behavior:
+- Parses payloads tolerant of missing fields and falls back to top-level data when needed.
+- Validates sources (split on CR/LF) or agency names against the configured lists/CSV.
+- Converts the received timestamp to US/Eastern, defaulting to current time when absent or invalid.
+- Generates a Mapbox static map URL when coordinates and `MAPBOX_ACCESS_TOKEN` are present, uploads to GroupMe when `GROUPME_ACCESS_TOKEN` is set, and attaches the resulting image to the GroupMe message.
+- Posts a formatted message (with optional image) to GroupMe; failures to send respond with HTTP 500 while parse/validation failures return `status: ignored` with HTTP 200.
 
 ## 6. Local Test via curl
 
-With the container running:
+With the service running:
 
-    curl -X POST http://localhost:8000/ \
-      -H "Content-Type: application/json" \
-      -d '{
-        "alert": {
-          "normalized_message": {
-            "received": "1732228960",
-            "address": "123 Main St",
-            "city": "Sparta",
-            "state": "NJ",
-            "cross_street": "Maple Ave",
-            "lat": "41.0123",
-            "lon": "-74.1234",
-            "details": "TEST ALERT",
-            "source": "SXFD"
-          }
-        },
-        "agency": {
-          "name": "Sparta Twp FD"
-        }
-      }'
+```bash
+curl -X POST http://localhost:8000/ \
+  -H "Content-Type: application/json" \
+  -d '{
+    "alert": {
+      "normalized_message": {
+        "received": "1732228960",
+        "address": "123 Main St",
+        "city": "Sparta",
+        "state": "NJ",
+        "cross_street": "Maple Ave",
+        "lat": "41.0123",
+        "lon": "-74.1234",
+        "details": "TEST ALERT",
+        "source": "SXFD"
+      }
+    },
+    "agency": {
+      "name": "Sparta Twp FD"
+    }
+  }'
+```
 
-On success, you should get a 200 response and see a message in the configured GroupMe group.
+You should receive a `200` response. If configured, the GroupMe bot posts the alert with a map image.
